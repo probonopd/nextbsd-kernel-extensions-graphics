@@ -4603,7 +4603,8 @@ static void vc4_bt_sample(struct vc4_bt_entry *e, const char *label)
 static bool vc4_bt_differs(const struct vc4_bt_entry *a,
 			   const struct vc4_bt_entry *b)
 {
-	return (a->sched != b->sched || a->vidctl != b->vidctl ||
+	return (a->sched != b->sched ||
+	    (a->vidctl & ~0x00080000) != (b->vidctl & ~0x00080000) ||
 	    a->fifo != b->fifo || a->hotplug != b->hotplug ||
 	    a->phyrst != b->phyrst || a->phypd != b->phypd || a->rm != b->rm ||
 	    a->rampkt != b->rampkt ||

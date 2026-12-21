@@ -1122,6 +1122,41 @@ vc4_core_clock_atomic_check(struct drm_atomic_state *state)
 }
 
 
+/* DEBUG (#114 test branch only): why an active output gets a modeset. */
+static void vc4_dbg_why_modeset(struct drm_device *dev,
+				struct drm_atomic_state *state)
+{
+	struct drm_crtc_state *os, *ns;
+	struct drm_connector_state *ocs, *ncs;
+	struct drm_connector *conn;
+	struct drm_crtc *crtc;
+	int i;
+
+	for_each_oldnew_crtc_in_state(state, crtc, os, ns, i) {
+		if (!os->active || !drm_atomic_crtc_needs_modeset(ns))
+			continue;
+		drm_info(dev, "DUMP modeset [CRTC:%d] by %s: mode_changed %d active_changed %d connectors_changed %d active %d->%d enable %d->%d\n",
+		    crtc->base.id, current->comm, ns->mode_changed,
+		    ns->active_changed, ns->connectors_changed, os->active,
+		    ns->active, os->enable, ns->enable);
+		drm_info(dev, "DUMP modeset old " DRM_MODE_FMT " ar %d type 0x%x\n",
+		    DRM_MODE_ARG(&os->mode), os->mode.picture_aspect_ratio,
+		    os->mode.type);
+		drm_info(dev, "DUMP modeset new " DRM_MODE_FMT " ar %d type 0x%x\n",
+		    DRM_MODE_ARG(&ns->mode), ns->mode.picture_aspect_ratio,
+		    ns->mode.type);
+	}
+	for_each_oldnew_connector_in_state(state, conn, ocs, ncs, i) {
+		drm_info(dev, "DUMP conn %s by %s: crtc %p->%p bpc %u->%u fmt %d->%d rgb %d->%d tmds %llu->%llu max_bpc %u->%u\n",
+		    conn->name, current->comm, ocs->crtc, ncs->crtc,
+		    ocs->hdmi.output_bpc, ncs->hdmi.output_bpc,
+		    ocs->hdmi.output_format, ncs->hdmi.output_format,
+		    ocs->hdmi.broadcast_rgb, ncs->hdmi.broadcast_rgb,
+		    ocs->hdmi.tmds_char_rate, ncs->hdmi.tmds_char_rate,
+		    ocs->max_requested_bpc, ncs->max_requested_bpc);
+	}
+}
+
 static int
 vc4_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
 {
@@ -1138,6 +1173,7 @@ vc4_atomic_check(struct drm_device *dev, struct drm_atomic_state *state)
 	ret = drm_atomic_helper_check(dev, state);
 	if (ret)
 		return ret;
+	vc4_dbg_why_modeset(dev, state);
 
 	ret = vc4_load_tracker_atomic_check(state);
 	if (ret)
