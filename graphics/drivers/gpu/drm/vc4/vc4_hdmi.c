@@ -1871,10 +1871,14 @@ static void vc4_hdmi_encoder_post_crtc_enable(struct drm_encoder *encoder,
 	/*
 	 * DEVIATION (#114): an output taken over from the firmware already
 	 * runs; its video path, scheduler mode and FIFO are left alone (see
-	 * vc4_hdmi_encoder_pre_crtc_enable()), and only the packet RAM and
-	 * infoframes are taken into the driver's hands. The packets the
-	 * firmware sends stay enabled until each is rewritten: a sink that
-	 * loses the AVI infoframe for a moment may resync, which blanks it.
+	 * vc4_hdmi_encoder_pre_crtc_enable()), and only the packet RAM is
+	 * taken into the driver's hands. The firmware's infoframes stay: they
+	 * describe the colorspace conversion the firmware set up, which is
+	 * kept as well, and a changed AVI infoframe made the sink resync
+	 * (measured on the Pi 4: 0.45 s without a picture, the firmware's
+	 * default quantization and ITU-R 709 colorimetry against the driver's
+	 * limited range and no colorimetry). The driver writes its own with
+	 * the next modeset.
 	 */
 	if (vc4_hdmi->boot_running) {
 		vc4_hdmi->boot_running = false;
@@ -1888,9 +1892,6 @@ static void vc4_hdmi_encoder_post_crtc_enable(struct drm_encoder *encoder,
 				   VC4_HDMI_RAM_PACKET_ENABLE);
 			spin_unlock_irqrestore(&vc4_hdmi->hw_lock, flags);
 			vc4_hdmi->packet_ram_enabled = true;
-
-			drm_atomic_helper_connector_hdmi_update_infoframes(connector,
-									   state);
 		}
 		vc4_hdmi_boot_dump(vc4_hdmi, "post-enable-end");
 		drm_dev_exit(idx);
