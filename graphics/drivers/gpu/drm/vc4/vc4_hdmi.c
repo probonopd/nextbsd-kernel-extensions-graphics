@@ -682,12 +682,19 @@ static void vc4_hdmi_prefer_boot_mode(struct vc4_hdmi *vc4_hdmi)
 	unsigned long long rate = vc4_hdmi->boot_tmds_rate;
 	struct drm_display_mode *mode, *boot_mode = NULL;
 
+	drm_info(connector->dev, "DUMP prefer %s: crtc %p rate %llu\n",
+	    connector->name, crtc, rate);
 	if (crtc == NULL || rate == 0)
 		return;
 
 	list_for_each_entry(mode, &connector->probed_modes, head) {
 		unsigned long long clock = (unsigned long long)mode->clock * 1000;
 		unsigned long long delta = clock > rate ? clock - rate : rate - clock;
+
+		if (mode->hdisplay == 1920 && mode->vdisplay == 1080)
+			drm_info(connector->dev, "DUMP prefer cand " DRM_MODE_FMT " type 0x%x delta %llu match %d\n",
+			    DRM_MODE_ARG(mode), mode->type, delta,
+			    vc4_crtc_boot_mode_matches(crtc, encoder, mode));
 
 		if (delta <= rate / 2000 &&
 		    vc4_crtc_boot_mode_matches(crtc, encoder, mode)) {
@@ -701,6 +708,8 @@ static void vc4_hdmi_prefer_boot_mode(struct vc4_hdmi *vc4_hdmi)
 	list_for_each_entry(mode, &connector->probed_modes, head)
 		mode->type &= ~DRM_MODE_TYPE_PREFERRED;
 	boot_mode->type |= DRM_MODE_TYPE_PREFERRED;
+	drm_info(connector->dev, "DUMP prefer chose " DRM_MODE_FMT "\n",
+	    DRM_MODE_ARG(boot_mode));
 }
 
 static int vc4_hdmi_connector_get_modes(struct drm_connector *connector)
