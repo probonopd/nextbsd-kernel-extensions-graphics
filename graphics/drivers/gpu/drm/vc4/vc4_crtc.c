@@ -874,12 +874,14 @@ static void vc4_crtc_atomic_enable(struct drm_crtc *crtc,
 	 * drm_crtc_get_vblank() fails in vc4_crtc_update_dlist().
 	 */
 	drm_crtc_vblank_on(crtc);
+	vc4_boot_trace("en-vblank-on");
 
 	if (adopt && vc4_crtc->boot_channel ==
 	    to_vc4_crtc_state(new_state)->assigned_channel)
 		vc4_hvs_atomic_adopt(crtc);
 	else
 		vc4_hvs_atomic_enable(crtc, state);
+	vc4_boot_trace("en-hvs-done");
 
 	if (adopt) {
 		struct vc4_crtc_state *vc4_state = to_vc4_crtc_state(new_state);
@@ -921,10 +923,11 @@ static void vc4_crtc_atomic_enable(struct drm_crtc *crtc,
 	 */
 	CRTC_WRITE(PV_V_CONTROL,
 		   CRTC_READ(PV_V_CONTROL) | PV_VCONTROL_VIDEN);
-
+	vc4_boot_trace("en-viden");
 
 	if (vc4_encoder->post_crtc_enable)
 		vc4_encoder->post_crtc_enable(encoder, state);
+	vc4_boot_trace("en-post-enable-done");
 
 	if (adopt) {
 		vc4_crtc_boot_dump(crtc, "enable-end");

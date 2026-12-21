@@ -430,11 +430,13 @@ static int vc4_display_start(struct drm_device *drm)
 	}
 
 	/* Component bind order: HVS, then the HDMI encoders, then the CRTCs. */
+	vc4_boot_trace("ds-hvs-start");
 	if (vc4->hvs) {
 		ret = vc4_hvs_display_start(vc4->hvs);
 		if (ret)
 			return ret;
 	}
+	vc4_boot_trace("ds-hvs-done");
 
 	drm_for_each_encoder(encoder, drm) {
 		enum vc4_encoder_type type = to_vc4_encoder(encoder)->type;
@@ -445,6 +447,7 @@ static int vc4_display_start(struct drm_device *drm)
 		ret = vc4_hdmi_display_start(encoder);
 		if (ret)
 			return ret;
+		vc4_boot_trace("ds-hdmi-done");
 	}
 
 	if (!vc4->firmware_kms) {
@@ -452,6 +455,7 @@ static int vc4_display_start(struct drm_device *drm)
 			vc4_crtc_disable_at_boot(crtc);
 	}
 
+	vc4_boot_trace("ds-disable-at-boot-done");
 	drm_for_each_crtc(crtc, drm)
 		if (to_vc4_crtc(crtc)->boot_running)
 			vc4_crtc_boot_dump(crtc, "start-end");

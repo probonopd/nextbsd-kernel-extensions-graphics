@@ -1061,6 +1061,7 @@ extern struct platform_driver vc4_crtc_driver;
 int vc4_crtc_disable_at_boot(struct drm_crtc *crtc);
 void vc4_crtc_adopt_at_boot(struct drm_crtc *crtc);
 void vc4_crtc_boot_dump(struct drm_crtc *crtc, const char *when);
+void vc4_boot_trace(const char *label);
 int __vc4_crtc_init(struct drm_device *drm, struct platform_device *pdev,
 		    struct vc4_crtc *vc4_crtc, const struct vc4_crtc_data *data,
 		    struct drm_plane *primary_plane,

@@ -402,6 +402,8 @@ static void vc4_atomic_commit_tail(struct drm_atomic_state *state)
 	if (WARN_ON(IS_ERR(new_hvs_state)))
 		return;
 
+	vc4_boot_trace("ct-begin");
+
 	if (0 && vc4->gen < VC4_GEN_6_C) {
 		struct drm_crtc_state *new_crtc_state;
 		struct drm_crtc *crtc;
@@ -451,10 +453,13 @@ static void vc4_atomic_commit_tail(struct drm_atomic_state *state)
 		 * modeset.
 		 */
 		WARN_ON(clk_set_min_rate(hvs->core_clk, core_rate));
+		vc4_boot_trace("ct-coreclk-raised");
 		WARN_ON(clk_set_min_rate(hvs->disp_clk, core_rate));
+		vc4_boot_trace("ct-dispclk-raised");
 	}
 
 	drm_atomic_helper_commit_modeset_disables(dev, state);
+	vc4_boot_trace("ct-disables-done");
 
 	if (vc4->gen <= VC4_GEN_5)
 		vc4_ctm_commit(vc4, state);
@@ -480,16 +485,20 @@ static void vc4_atomic_commit_tail(struct drm_atomic_state *state)
 		}
 	}
 
+	vc4_boot_trace("ct-mux-done");
 	drm_atomic_helper_commit_planes(dev, state,
 					DRM_PLANE_COMMIT_ACTIVE_ONLY);
+	vc4_boot_trace("ct-planes-done");
 
 	drm_atomic_helper_commit_modeset_enables(dev, state);
+	vc4_boot_trace("ct-enables-done");
 
 	drm_atomic_helper_fake_vblank(state);
 
 	drm_atomic_helper_commit_hw_done(state);
 
 	drm_atomic_helper_wait_for_flip_done(dev, state);
+	vc4_boot_trace("ct-flip-done");
 
 	drm_atomic_helper_cleanup_planes(dev, state);
 
@@ -505,7 +514,9 @@ static void vc4_atomic_commit_tail(struct drm_atomic_state *state)
 		 * requirements.
 		 */
 		WARN_ON(clk_set_min_rate(hvs->core_clk, core_rate));
+		vc4_boot_trace("ct-coreclk-set");
 		WARN_ON(clk_set_min_rate(hvs->disp_clk, core_rate));
+		vc4_boot_trace("ct-dispclk-set");
 
 		drm_dbg(dev, "Core clock actual rate: %lu Hz\n",
 			clk_get_rate(hvs->core_clk));

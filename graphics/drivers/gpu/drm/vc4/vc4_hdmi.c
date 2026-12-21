@@ -604,6 +604,7 @@ vc4_hdmi_fw_has_edid(struct vc4_hdmi *vc4_hdmi)
 }
 
 static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when);
+static void vc4_bt_start(struct vc4_hdmi *vc4_hdmi);
 
 static int vc4_hdmi_connector_detect_ctx(struct drm_connector *connector,
 					 struct drm_modeset_acquire_ctx *ctx,
@@ -2018,6 +2019,7 @@ static bool vc4_hdmi_encoder_boot_adopt(struct drm_encoder *encoder)
 
 	vc4_hdmi_boot_dump(vc4_hdmi, "adopt");
 	vc4_hdmi->boot_running = true;
+	vc4_bt_start(vc4_hdmi);
 	drm_info(drm, "[ENCODER:%d:%s] firmware output running: VID_CTL 0x%08x, TMDS %llu Hz, HSM clock %lu Hz (#114)\n",
 	    encoder->base.id, encoder->name, vid_ctl, rate,
 	    clk_get_rate(vc4_hdmi->hsm_clock));
@@ -2351,6 +2353,7 @@ static int vc4_hdmi_audio_startup(struct device *dev, void *data)
 
 	drm_info(drm, "DUMP audio startup T %lld\n",
 	    (long long)ktime_to_ns(ktime_get_real()));
+	vc4_boot_trace("audio-startup");
 	int idx;
 
 	mutex_lock(&vc4_hdmi->mutex);
@@ -3922,6 +3925,8 @@ static int vc4_hdmi_runtime_resume(struct device *dev)
 	ret = clk_prepare_enable(vc4_hdmi->hsm_clock);
 	if (ret)
 		return ret;
+	vc4_boot_trace(vc4_hdmi->variant->encoder_type == VC4_ENCODER_TYPE_HDMI1 ?
+	    "rr1-hsm-enabled" : "rr0-hsm-enabled");
 
 	/*
 	 * Whenever the RaspberryPi boots without an HDMI monitor
@@ -3981,10 +3986,14 @@ static int vc4_hdmi_runtime_resume(struct device *dev)
 	 * note on vc4_hdmi_fw_display_power().
 	 */
 	vc4_hdmi_fw_display_power(vc4_hdmi, true);
+	vc4_boot_trace(vc4_hdmi->variant->encoder_type == VC4_ENCODER_TYPE_HDMI1 ?
+	    "rr1-fw-power" : "rr0-fw-power");
 
 	ret = clk_prepare_enable(vc4_hdmi->audio_clock);
 	if (ret)
 		goto err_disable_clk;
+	vc4_boot_trace(vc4_hdmi->variant->encoder_type == VC4_ENCODER_TYPE_HDMI1 ?
+	    "rr1-audioclk" : "rr0-audioclk");
 
 	/*
 	 * DEVIATION (nextbsd-kernel-extensions-graphics#114): the reset turns
@@ -3993,6 +4002,8 @@ static int vc4_hdmi_runtime_resume(struct device *dev)
 	 */
 	if (vc4_hdmi->variant->reset && !vc4_hdmi->boot_running)
 		vc4_hdmi->variant->reset(vc4_hdmi);
+	vc4_boot_trace(vc4_hdmi->variant->encoder_type == VC4_ENCODER_TYPE_HDMI1 ?
+	    "rr1-reset" : "rr0-reset");
 
 #ifdef CONFIG_DRM_VC4_HDMI_CEC
 	spin_lock_irqsave(&vc4_hdmi->hw_lock, flags);
@@ -4234,8 +4245,11 @@ int vc4_hdmi_display_start(struct drm_encoder *encoder)
 	     of_device_is_compatible(dev_of_node(dev), "brcm,bcm2712-hdmi1")) &&
 	    HDMI_READ(HDMI_VID_CTL) & VC4_HD_VID_CTL_ENABLE) {
 		clk_prepare_enable(vc4_hdmi->pixel_clock);
+		vc4_boot_trace("ds-pixclk");
 		clk_prepare_enable(vc4_hdmi->hsm_clock);
+		vc4_boot_trace("ds-hsm");
 		clk_prepare_enable(vc4_hdmi->pixel_bvb_clock);
+		vc4_boot_trace("ds-bvb");
 	}
 
 	return 0;
@@ -4427,3 +4441,123 @@ struct platform_driver vc4_hdmi_driver = {
 		.pm = &vc4_hdmi_pm_ops,
 	},
 };
+
+/*
+ * DEBUG (#114 test branch only): a trace of the HDMI and HVS state around the
+ * takeover. A poller records every change of the status that could make the
+ * sink lose lock, and vc4_boot_trace() marks each step of the takeover in the
+ * same buffer, so the order of steps and changes is exact.
+ */
+struct vc4_bt_entry {
+	const char *label;
+	s64 t;
+	u32 sched, vidctl, fifo, hotplug, phyrst, phypd, rm, rampkt;
+	u32 dispstat, stat1, lact1;
+};
+
+#define VC4_BT_MAX	160
+static struct vc4_bt_entry vc4_bt[VC4_BT_MAX];
+static unsigned int vc4_bt_n;
+static bool vc4_bt_done;
+static DEFINE_SPINLOCK(vc4_bt_lock);
+static struct vc4_hdmi *vc4_bt_hdmi;
+static struct vc4_hvs *vc4_bt_hvs;
+static s64 vc4_bt_end;
+static struct delayed_work vc4_bt_work;
+
+static void vc4_bt_sample(struct vc4_bt_entry *e, const char *label)
+{
+	struct vc4_hdmi *vc4_hdmi = vc4_bt_hdmi;
+	struct vc4_hvs *hvs = vc4_bt_hvs;
+
+	e->label = label;
+	e->t = ktime_to_ns(ktime_get_real());
+	e->sched = HDMI_READ(HDMI_SCHEDULER_CONTROL);
+	e->vidctl = HDMI_READ(HDMI_VID_CTL);
+	e->fifo = HDMI_READ(HDMI_FIFO_CTL);
+	e->hotplug = HDMI_READ(HDMI_HOTPLUG);
+	e->phyrst = HDMI_READ(HDMI_TX_PHY_RESET_CTL);
+	e->phypd = HDMI_READ(HDMI_TX_PHY_POWERDOWN_CTL);
+	e->rm = HDMI_READ(HDMI_RM_OFFSET);
+	e->rampkt = HDMI_READ(HDMI_RAM_PACKET_CONFIG);
+	e->dispstat = HVS_READ(SCALER_DISPSTAT);
+	e->stat1 = HVS_READ(SCALER_DISPSTATX(1));
+	e->lact1 = HVS_READ(SCALER_DISPLACTX(1));
+}
+
+static bool vc4_bt_differs(const struct vc4_bt_entry *a,
+			   const struct vc4_bt_entry *b)
+{
+	return (a->sched != b->sched || a->vidctl != b->vidctl ||
+	    a->fifo != b->fifo || a->hotplug != b->hotplug ||
+	    a->phyrst != b->phyrst || a->phypd != b->phypd || a->rm != b->rm ||
+	    a->rampkt != b->rampkt ||
+	    (a->dispstat & 0x0e0e0e00) != (b->dispstat & 0x0e0e0e00) ||
+	    (a->stat1 >> 30) != (b->stat1 >> 30));
+}
+
+static void vc4_bt_print(const struct vc4_bt_entry *e)
+{
+	pr_info("vc4 BT %lld %s: SCHED %08x VID %08x FIFO %08x HPD %08x PHYRST %08x PHYPD %08x RM %08x RAMPKT %08x DISPSTAT %08x STAT1 %08x LACT1 %08x\n",
+	    (long long)e->t, e->label, e->sched, e->vidctl, e->fifo, e->hotplug,
+	    e->phyrst, e->phypd, e->rm, e->rampkt, e->dispstat, e->stat1,
+	    e->lact1);
+}
+
+static void vc4_bt_add(const char *label, bool only_changes)
+{
+	struct vc4_bt_entry e;
+	unsigned long flags;
+
+	vc4_bt_sample(&e, label);
+	spin_lock_irqsave(&vc4_bt_lock, flags);
+	if (vc4_bt_done) {
+		static unsigned int printed;
+
+		spin_unlock_irqrestore(&vc4_bt_lock, flags);
+		if (!only_changes && printed++ < 80)
+			vc4_bt_print(&e);
+		return;
+	}
+	if (vc4_bt_n < VC4_BT_MAX && (!only_changes || vc4_bt_n == 0 ||
+	    vc4_bt_differs(&vc4_bt[vc4_bt_n - 1], &e)))
+		vc4_bt[vc4_bt_n++] = e;
+	spin_unlock_irqrestore(&vc4_bt_lock, flags);
+}
+
+static void vc4_bt_poll(struct work_struct *work)
+{
+	unsigned int i;
+
+	vc4_bt_add("poll", true);
+	if (ktime_to_ns(ktime_get_real()) < vc4_bt_end) {
+		schedule_delayed_work(&vc4_bt_work, 1);
+		return;
+	}
+	spin_lock_irq(&vc4_bt_lock);
+	vc4_bt_done = true;
+	spin_unlock_irq(&vc4_bt_lock);
+	for (i = 0; i < vc4_bt_n; i++)
+		vc4_bt_print(&vc4_bt[i]);
+}
+
+static void vc4_bt_start(struct vc4_hdmi *vc4_hdmi)
+{
+	struct drm_device *drm = vc4_hdmi->connector.dev;
+
+	if (vc4_bt_hdmi != NULL || drm == NULL)
+		return;
+	vc4_bt_hdmi = vc4_hdmi;
+	vc4_bt_hvs = to_vc4_dev(drm)->hvs;
+	vc4_bt_end = ktime_to_ns(ktime_get_real()) + 4000000000LL;
+	INIT_DELAYED_WORK(&vc4_bt_work, vc4_bt_poll);
+	vc4_bt_add("start", false);
+	schedule_delayed_work(&vc4_bt_work, 1);
+}
+
+void vc4_boot_trace(const char *label)
+{
+	if (vc4_bt_hdmi == NULL)
+		return;
+	vc4_bt_add(label, false);
+}
