@@ -127,8 +127,10 @@ v3d_newbus_attach(device_t dev)
 	}
 
 	/*
-	 * v3d has TWO interrupts -- hub and core -- where every vc4 block has
-	 * at most one. Only rid 0 is read here because that is all
+	 * v3d has TWO interrupts -- hub and core -- on 2712, where every vc4
+	 * block has at most one. BCM2711's node has a single line shared by
+	 * both: platform_get_irq_optional(1) then fails and v3d sets
+	 * single_irq_line itself, taking the untagged dev->irq path below. Only rid 0 is read here because that is all
 	 * struct device carries; v3d_irq_init() asks for both by index through
 	 * platform_get_irq(), which reads the node directly and does not go
 	 * through this field.

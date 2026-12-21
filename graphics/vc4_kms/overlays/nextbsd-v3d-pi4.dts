@@ -1,0 +1,39 @@
+/*
+ * Enable the V3D 3D core on the Raspberry Pi 4 family (BCM2711: Pi 4 B, 400,
+ * CM4) for V3D.kext, which gives /dev/dri/renderD128 and Mesa's v3d driver.
+ *
+ * The stock bcm2711 device tree ships v3d@7ec04000 with status = "disabled", so
+ * the node exists but is never probed. Raspberry Pi's own vc4-kms-v3d-pi4
+ * overlay turns it on for Linux; this is the V3D half of that for NextBSD and
+ * is the counterpart of nextbsd-v3d for the Pi 5. The display half is
+ * nextbsd-vc4-kms-pi4, a separate overlay because the two are separate devices
+ * and separate kexts.
+ *
+ * The node needs three providers, none of which this overlay can supply:
+ *
+ *	resets        = <&pm 0>	BcmPM.kext, which on 2711 also enables the V3D
+ *				ASB bridges that Linux's power domain driver
+ *				would
+ *	clocks        = <&firmware_clocks 5>	RpiFirmwareClocks.kext
+ *	power-domains = <&pm 1>	not implemented and not needed: v3d makes no
+ *				genpd calls, see bcm2712_pm.c
+ *
+ * The pm node (watchdog@7e100000) carries no status property, so it is
+ * enabled already and needs no fragment. It is the node BcmPM claims.
+ *
+ * Use together with nextbsd-vc4-kms-pi4 or on its own; never together with a
+ * Linux v3d overlay.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	fragment@0 {
+		target = <&v3d>;
+		__overlay__ {
+			status = "okay";
+		};
+	};
+};
