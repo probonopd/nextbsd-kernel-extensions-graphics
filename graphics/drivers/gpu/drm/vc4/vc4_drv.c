@@ -452,6 +452,10 @@ static int vc4_display_start(struct drm_device *drm)
 			vc4_crtc_disable_at_boot(crtc);
 	}
 
+	drm_for_each_crtc(crtc, drm)
+		if (to_vc4_crtc(crtc)->boot_running)
+			vc4_crtc_boot_dump(crtc, "start-end");
+
 	vc4->display_started = true;
 	return 0;
 }

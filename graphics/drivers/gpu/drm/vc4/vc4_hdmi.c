@@ -1900,6 +1900,10 @@ static void vc4_hdmi_encoder_post_crtc_enable(struct drm_encoder *encoder,
 	HDMI_WRITE(HDMI_VID_CTL,
 		   HDMI_READ(HDMI_VID_CTL) & ~VC4_HD_VID_CTL_BLANKPIX);
 
+	drm_info(drm, "DUMP HDMI before MODE_HDMI: SCHED %08x VID_CTL %08x FIFO %08x RAMPKT %08x is_hdmi %d HSM %lu\n",
+	    HDMI_READ(HDMI_SCHEDULER_CONTROL), HDMI_READ(HDMI_VID_CTL),
+	    HDMI_READ(HDMI_FIFO_CTL), HDMI_READ(HDMI_RAM_PACKET_CONFIG),
+	    display->is_hdmi, clk_get_rate(vc4_hdmi->hsm_clock));
 	if (display->is_hdmi) {
 		HDMI_WRITE(HDMI_SCHEDULER_CONTROL,
 			   HDMI_READ(HDMI_SCHEDULER_CONTROL) |

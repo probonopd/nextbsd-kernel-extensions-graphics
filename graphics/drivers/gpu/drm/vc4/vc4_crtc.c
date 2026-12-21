@@ -659,6 +659,32 @@ int vc4_crtc_disable_at_boot(struct drm_crtc *crtc)
  * Called with the display not yet started. compat.linuxkpi.vc4_kms.fastboot=0
  * turns it off.
  */
+/* DEBUG (#114 test branch only): dump the takeover-relevant registers. */
+void vc4_crtc_boot_dump(struct drm_crtc *crtc, const char *when)
+{
+	struct vc4_dev *vc4 = to_vc4_dev(crtc->dev);
+	struct vc4_hvs *hvs = vc4->hvs;
+	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
+	unsigned int i;
+
+	drm_info(crtc->dev, "DUMP %s %s: PV CTL %08x VCTL %08x INTEN %08x INTSTAT %08x STAT %08x HA %08x HB %08x VA %08x VB %08x\n",
+	    when, crtc->name, CRTC_READ(PV_CONTROL), CRTC_READ(PV_V_CONTROL),
+	    CRTC_READ(PV_INTEN), CRTC_READ(PV_INTSTAT), CRTC_READ(PV_STAT),
+	    CRTC_READ(PV_HORZA), CRTC_READ(PV_HORZB), CRTC_READ(PV_VERTA),
+	    CRTC_READ(PV_VERTB));
+	if (vc4->gen != VC4_GEN_5)
+		return;
+	drm_info(crtc->dev, "DUMP %s HVS DISPCTRL %08x ECTRL %08x EOLN %08x DITHER %08x\n",
+	    when, HVS_READ(SCALER_DISPCTRL), HVS_READ(SCALER_DISPECTRL),
+	    HVS_READ(SCALER_DISPEOLN), HVS_READ(SCALER_DISPDITHER));
+	for (i = 0; i < 3; i++)
+		drm_info(crtc->dev, "DUMP %s HVS ch%u CTRL %08x BKGND %08x STAT %08x BASE %08x LIST %08x LACT %08x\n",
+		    when, i, HVS_READ(SCALER_DISPCTRLX(i)),
+		    HVS_READ(SCALER_DISPBKGNDX(i)), HVS_READ(SCALER_DISPSTATX(i)),
+		    HVS_READ(SCALER_DISPBASEX(i)), HVS_READ(SCALER_DISPLISTX(i)),
+		    HVS_READ(SCALER_DISPLACTX(i)));
+}
+
 static int fastboot = 1;
 module_param(fastboot, int, 0644);
 MODULE_PARM_DESC(fastboot,
@@ -695,6 +721,7 @@ void vc4_crtc_adopt_at_boot(struct drm_crtc *crtc)
 	if (!vc4_encoder->boot_adopt || !vc4_encoder->boot_adopt(encoder))
 		return;
 
+	vc4_crtc_boot_dump(crtc, "adopt");
 	vc4_crtc->boot_running = true;
 	vc4_crtc->boot_channel = channel;
 	hvs->boot_outputs |= BIT(vc4_crtc->data->hvs_output);
@@ -862,6 +889,7 @@ static void vc4_crtc_atomic_enable(struct drm_crtc *crtc,
 		if (vc4_crtc->boot_channel != vc4_state->assigned_channel)
 			vc4_hvs_stop_channel(vc4->hvs, vc4_crtc->boot_channel);
 
+		vc4_crtc_boot_dump(crtc, "enable-hvs");
 		drm_info(dev, "[CRTC:%d:%s] took over the firmware's mode " DRM_MODE_FMT " without a modeset (#114)\n",
 		    crtc->base.id, crtc->name,
 		    DRM_MODE_ARG(&new_state->adjusted_mode));
@@ -893,6 +921,12 @@ static void vc4_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	if (vc4_encoder->post_crtc_enable)
 		vc4_encoder->post_crtc_enable(encoder, state);
+
+	if (adopt) {
+		vc4_crtc_boot_dump(crtc, "enable-end");
+		msleep(100);
+		vc4_crtc_boot_dump(crtc, "enable+100ms");
+	}
 
 	drm_dev_exit(idx);
 }
