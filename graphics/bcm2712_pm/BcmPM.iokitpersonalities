@@ -11,6 +11,7 @@
 			<key>IONameMatch</key>
 			<array>
 				<string>brcm,bcm2712-pm</string>
+				<string>brcm,bcm2711-pm</string>
 			</array>
 			<key>IOProbeScore</key>
 			<integer>10000</integer>

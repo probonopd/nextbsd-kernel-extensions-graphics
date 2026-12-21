@@ -1,11 +1,12 @@
-# BCM2712 power management -- the V3D reset line (nextbsd-kernel-extensions-graphics#66).
+# BCM2711/BCM2712 power management -- the V3D reset line (nextbsd-kernel-extensions-graphics#66).
 #
 # Plain newbus: an OFW reset provider of one line. v3d@2000000 takes
 # "resets = <&pm 0>", which nothing could satisfy before this, and v3d's probe
 # fails outright without it -- its fallback maps a "bridge" register bank a
 # 2712 device tree does not have. See bcm2712_pm.c.
 #
-# No power-domain provider: v3d makes no genpd or pm_runtime calls.
+# No power-domain provider: v3d makes no genpd or pm_runtime calls. On 2711 the
+# provider also enables the V3D ASB bridges, see bcm2712_pm.c.
 
 KMOD=	bcm2712_pm
 SRCS=	bcm2712_pm.c

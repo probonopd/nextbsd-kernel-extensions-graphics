@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /*
- * BCM2712 power-management block: the V3D reset line
+ * BCM2711 and BCM2712 power-management block: the V3D reset line
  * (nextbsd-kernel-extensions-graphics#66).
  *
  * WHY THIS EXISTS
@@ -57,6 +57,43 @@
  *
  * Every write carries PM_PASSWORD in the top byte; without it the write is
  * silently discarded by the hardware.
+ *
+ * BCM2711 (Pi 4, 400, CM4)
+ *
+ * The same node shape, "resets = <&pm 0>" and "power-domains = <&pm 1>" on
+ * v3d@7ec04000, with compatible "brcm,bcm2711-pm" and
+ * reg-names "pm", "asb", "rpivid_asb". Same bcm2835-power.c, different
+ * branches of it:
+ *
+ *  - The reset bit is in PM_GRAFX at 0x10c, not 0x304. Same bit 6, same
+ *    reset-NOT polarity.
+ *  - The ASB handshake is NOT skipped. The V3D bridge registers (S at 0x08,
+ *    M at 0x0c) live in the "rpivid_asb" bank, 0x7ec11000, because
+ *    bcm2835_asb_control() redirects exactly those two registers there when
+ *    that bank is present. The plain "asb" bank is for the image domains and
+ *    is not mapped here.
+ *  - The power switches are NOT touched. bcm2835_power_power_on()/off() start
+ *    with "We don't run this on BCM2711: if (power->rpivid_asb) return 0", so
+ *    the firmware owns GRAFX power and the only thing Linux does for the V3D
+ *    domain is reset-deassert followed by enabling both ASB halves, master
+ *    then slave (bcm2835_asb_power_on(pd, PM_GRAFX, ASB_V3D_M_CTRL,
+ *    ASB_V3D_S_CTRL, PM_V3DRSTN)); power-off is the reverse, slave then
+ *    master, then reset-assert.
+ *  - Linux performs that sequence when v3d is attached to its power domain
+ *    (genpd powers the domain on at dev_pm_domain_attach() in platform
+ *    probe), not from v3d: the vendored v3d makes no pm_runtime call on
+ *    either part. The equivalent here is doing it once at attach, so the
+ *    register banks are usable before v3d probes, and again on every
+ *    deassert, which is what v3d_reset_v3d() uses to recover a hung GPU.
+ *  - The ASB request is "stop": setting ASB_REQ_STOP asks the bridge to
+ *    drain and ASB_ACK says it did. So enabling waits for ACK to CLEAR and
+ *    disabling waits for ACK to SET.
+ *  - Linux also gates the "v3d" cprman clock around the reset (a clock is
+ *    needed for the reset to propagate: "wait 32 clocks"). No cprman driver
+ *    exists in this tree and the firmware clock provider has no gate, so that
+ *    step is absent. The V3D clock is whatever the firmware left running.
+ *    If V3D registers read back as a bus hang after the reset is released,
+ *    this is the first suspect.
  */
 
 #include <sys/param.h>
@@ -80,12 +117,21 @@
 
 /*
  * Register offsets, from bcm2835-power.c. PM_GRAFX_2712 is the 2712 spelling;
- * earlier parts use PM_GRAFX at 0x10c, which is a different register and is
- * deliberately not handled here.
+ * 2711 and earlier use PM_GRAFX at 0x10c, a different register.
  */
 #define	PM_GRAFX_2712		0x304
+#define	PM_GRAFX_2711		0x10c
 #define	PM_V3DRSTN		(1u << 6)
 #define	PM_PASSWORD		0x5a000000u
+
+/* ASB bridge registers, BCM2711 only. */
+#define	ASB_V3D_S_CTRL		0x08
+#define	ASB_V3D_M_CTRL		0x0c
+#define	ASB_REQ_STOP		(1u << 0)
+#define	ASB_ACK			(1u << 1)
+#define	ASB_AXI_BRDG_ID		0x20
+#define	BCM2835_BRDG_ID		0x62726467u	/* "brdg" */
+#define	ASB_POLL_US		1000
 
 /* Reset ids, from dt-bindings/reset/raspberrypi,bcm2835-pm.h. */
 #define	BCM2835_RESET_V3D	0
@@ -94,6 +140,11 @@
 struct bcm2712_pm_softc {
 	device_t		dev;
 	struct resource		*mem;
+	int			mem_rid;
+	struct resource		*asb;		/* rpivid_asb, 2711 only */
+	int			asb_rid;
+	bus_size_t		grafx;		/* PM_GRAFX register */
+	bool			has_asb;
 	struct mtx		mtx;
 };
 
@@ -102,16 +153,112 @@ struct bcm2712_pm_softc {
 #define	PM_WR4(sc, off, val)	\
 	bus_write_4((sc)->mem, (off), PM_PASSWORD | (val))
 
+static const struct ofw_compat_data compat_data[] = {
+	{ "brcm,bcm2712-pm",	2712 },
+	{ "brcm,bcm2711-pm",	2711 },
+	{ NULL,			0 }
+};
+
+/*
+ * Enable (clear REQ_STOP, wait for ACK to clear) or disable (set REQ_STOP,
+ * wait for ACK to set) one ASB half. The password is required here too.
+ */
+static int
+bcm2712_pm_asb_control(struct bcm2712_pm_softc *sc, bus_size_t reg, bool enable)
+{
+	uint32_t val;
+	int i;
+
+	val = bus_read_4(sc->asb, reg);
+	if (enable)
+		val &= ~ASB_REQ_STOP;
+	else
+		val |= ASB_REQ_STOP;
+	bus_write_4(sc->asb, reg, PM_PASSWORD | val);
+
+	for (i = 0; i < ASB_POLL_US; i++) {
+		val = bus_read_4(sc->asb, reg);
+		if (((val & ASB_ACK) != 0) != enable)
+			return (0);
+		DELAY(1);
+	}
+	return (ETIMEDOUT);
+}
+
+/*
+ * Linux order (bcm2835_asb_power_on): release reset, then master, then slave.
+ */
+static int
+bcm2712_pm_v3d_on(struct bcm2712_pm_softc *sc)
+{
+	int error;
+
+	PM_WR4(sc, sc->grafx, PM_RD4(sc, sc->grafx) | PM_V3DRSTN);
+	if (!sc->has_asb)
+		return (0);
+
+	error = bcm2712_pm_asb_control(sc, ASB_V3D_M_CTRL, true);
+	if (error != 0) {
+		device_printf(sc->dev, "V3D ASB master did not enable\n");
+		return (error);
+	}
+	error = bcm2712_pm_asb_control(sc, ASB_V3D_S_CTRL, true);
+	if (error != 0) {
+		device_printf(sc->dev, "V3D ASB slave did not enable\n");
+		(void)bcm2712_pm_asb_control(sc, ASB_V3D_M_CTRL, false);
+		return (error);
+	}
+	return (0);
+}
+
+/* Reverse of the above: slave, master, then hold the block in reset. */
+static int
+bcm2712_pm_v3d_off(struct bcm2712_pm_softc *sc)
+{
+	int error;
+
+	if (sc->has_asb) {
+		error = bcm2712_pm_asb_control(sc, ASB_V3D_S_CTRL, false);
+		if (error != 0) {
+			device_printf(sc->dev,
+			    "V3D ASB slave did not disable\n");
+			return (error);
+		}
+		error = bcm2712_pm_asb_control(sc, ASB_V3D_M_CTRL, false);
+		if (error != 0) {
+			device_printf(sc->dev,
+			    "V3D ASB master did not disable\n");
+			(void)bcm2712_pm_asb_control(sc, ASB_V3D_S_CTRL, true);
+			return (error);
+		}
+	}
+	PM_WR4(sc, sc->grafx, PM_RD4(sc, sc->grafx) & ~PM_V3DRSTN);
+	return (0);
+}
+
+/* True when the reset is released and, if there is an ASB, both halves are open. */
+static bool
+bcm2712_pm_v3d_is_on(struct bcm2712_pm_softc *sc)
+{
+
+	if ((PM_RD4(sc, sc->grafx) & PM_V3DRSTN) == 0)
+		return (false);
+	if (!sc->has_asb)
+		return (true);
+	return ((bus_read_4(sc->asb, ASB_V3D_M_CTRL) & ASB_ACK) == 0 &&
+	    (bus_read_4(sc->asb, ASB_V3D_S_CTRL) & ASB_ACK) == 0);
+}
+
 static int
 bcm2712_pm_probe(device_t dev)
 {
 
 	if (!ofw_bus_status_okay(dev))
 		return (ENXIO);
-	if (!ofw_bus_is_compatible(dev, "brcm,bcm2712-pm"))
+	if (ofw_bus_search_compatible(dev, compat_data)->ocd_data == 0)
 		return (ENXIO);
 
-	device_set_desc(dev, "BCM2712 power management (V3D reset)");
+	device_set_desc(dev, "BCM2711/BCM2712 power management (V3D reset)");
 	return (BUS_PROBE_DEFAULT);
 }
 
@@ -119,17 +266,80 @@ static int
 bcm2712_pm_attach(device_t dev)
 {
 	struct bcm2712_pm_softc *sc = device_get_softc(dev);
-	int rid;
+	phandle_t node = ofw_bus_get_node(dev);
+	uintptr_t gen;
+	uint32_t id;
+	int idx;
 
 	sc->dev = dev;
+	gen = ofw_bus_search_compatible(dev, compat_data)->ocd_data;
 	mtx_init(&sc->mtx, "bcm2712_pm", NULL, MTX_DEF);
 
-	rid = 0;
-	sc->mem = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &rid, RF_ACTIVE);
+	if (gen == 2711) {
+		sc->grafx = PM_GRAFX_2711;
+		sc->has_asb = true;
+		/*
+		 * Indexed by name: reg-names is "pm", "asb", "rpivid_asb" but
+		 * nothing guarantees the order, and a wrong bank here would
+		 * write the password-protected ASB registers of another block.
+		 */
+		if (ofw_bus_find_string_index(node, "reg-names", "pm",
+		    &sc->mem_rid) != 0 ||
+		    ofw_bus_find_string_index(node, "reg-names", "rpivid_asb",
+		    &sc->asb_rid) != 0) {
+			device_printf(dev,
+			    "reg-names lacks \"pm\" or \"rpivid_asb\"\n");
+			goto fail;
+		}
+	} else {
+		sc->grafx = PM_GRAFX_2712;
+		sc->mem_rid = 0;
+	}
+
+	idx = sc->mem_rid;
+	sc->mem = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &idx,
+	    RF_ACTIVE);
 	if (sc->mem == NULL) {
 		device_printf(dev, "cannot allocate the pm register bank\n");
-		mtx_destroy(&sc->mtx);
-		return (ENXIO);
+		goto fail;
+	}
+	if (sc->has_asb) {
+		idx = sc->asb_rid;
+		sc->asb = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &idx,
+		    RF_ACTIVE);
+		if (sc->asb == NULL) {
+			device_printf(dev,
+			    "cannot allocate the rpivid_asb register bank\n");
+			goto fail;
+		}
+		/*
+		 * Linux makes the same check before trusting the bank. A
+		 * mismatch means the address is not the bridge, and the writes
+		 * below would land somewhere else.
+		 */
+		id = bus_read_4(sc->asb, ASB_AXI_BRDG_ID);
+		if (id != BCM2835_BRDG_ID) {
+			device_printf(dev, "ASB register ID is %#x, not brdg\n",
+			    id);
+			goto fail;
+		}
+	}
+
+	/*
+	 * What Linux's genpd does when v3d attaches to its domain. Done only
+	 * when something is actually off, so a firmware that already left V3D
+	 * running is not disturbed.
+	 */
+	if (sc->has_asb) {
+		if (bcm2712_pm_v3d_is_on(sc)) {
+			if (bootverbose)
+				device_printf(dev,
+				    "V3D already on, left as is\n");
+		} else {
+			device_printf(dev, "V3D off, powering on\n");
+			if (bcm2712_pm_v3d_on(sc) != 0)
+				goto fail;
+		}
 	}
 
 	/*
@@ -141,10 +351,20 @@ bcm2712_pm_attach(device_t dev)
 
 	if (bootverbose)
 		device_printf(dev, "V3D reset %s\n",
-		    (PM_RD4(sc, PM_GRAFX_2712) & PM_V3DRSTN) != 0 ?
+		    (PM_RD4(sc, sc->grafx) & PM_V3DRSTN) != 0 ?
 		    "deasserted (block running)" : "asserted (block held)");
 
 	return (0);
+
+fail:
+	if (sc->asb != NULL)
+		bus_release_resource(dev, SYS_RES_MEMORY, sc->asb_rid,
+		    sc->asb);
+	if (sc->mem != NULL)
+		bus_release_resource(dev, SYS_RES_MEMORY, sc->mem_rid,
+		    sc->mem);
+	mtx_destroy(&sc->mtx);
+	return (ENXIO);
 }
 
 static int
@@ -157,8 +377,12 @@ bcm2712_pm_detach(device_t dev)
 	 * would hold the GPU in reset under a v3d that is still attached, and
 	 * this driver has no way to know whether anything is using it.
 	 */
+	if (sc->asb != NULL)
+		bus_release_resource(dev, SYS_RES_MEMORY, sc->asb_rid,
+		    sc->asb);
 	if (sc->mem != NULL)
-		bus_release_resource(dev, SYS_RES_MEMORY, 0, sc->mem);
+		bus_release_resource(dev, SYS_RES_MEMORY, sc->mem_rid,
+		    sc->mem);
 	mtx_destroy(&sc->mtx);
 	return (0);
 }
@@ -167,24 +391,19 @@ static int
 bcm2712_pm_reset_assert(device_t dev, intptr_t id, bool reset)
 {
 	struct bcm2712_pm_softc *sc = device_get_softc(dev);
-	uint32_t val;
+	int error;
 
 	if (id != BCM2835_RESET_V3D)
 		return (EINVAL);
 
-	mtx_lock(&sc->mtx);
-	val = PM_RD4(sc, PM_GRAFX_2712);
 	/*
 	 * Inverted, see the polarity note at the top: asserting reset CLEARS
-	 * PM_V3DRSTN.
+	 * PM_V3DRSTN. On 2711 each direction also walks the ASB bridges.
 	 */
-	if (reset)
-		val &= ~PM_V3DRSTN;
-	else
-		val |= PM_V3DRSTN;
-	PM_WR4(sc, PM_GRAFX_2712, val);
+	mtx_lock(&sc->mtx);
+	error = reset ? bcm2712_pm_v3d_off(sc) : bcm2712_pm_v3d_on(sc);
 	mtx_unlock(&sc->mtx);
-	return (0);
+	return (error);
 }
 
 static int
@@ -196,7 +415,7 @@ bcm2712_pm_reset_is_asserted(device_t dev, intptr_t id, bool *reset)
 		return (EINVAL);
 
 	mtx_lock(&sc->mtx);
-	*reset = (PM_RD4(sc, PM_GRAFX_2712) & PM_V3DRSTN) == 0;
+	*reset = (PM_RD4(sc, sc->grafx) & PM_V3DRSTN) == 0;
 	mtx_unlock(&sc->mtx);
 	return (0);
 }
