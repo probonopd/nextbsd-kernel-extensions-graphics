@@ -562,6 +562,8 @@ static void vc4_hdmi_handle_hotplug(struct vc4_hdmi *vc4_hdmi,
 	mutex_unlock(&vc4_hdmi->update_plugged_status_lock);
 
 	if (status == connector_status_disconnected) {
+		/* DEVIATION (#114): another display may come next. */
+		vc4_hdmi->boot_tmds_rate = 0;
 		cec_phys_addr_invalidate(vc4_hdmi->cec_adap);
 		return;
 	}
@@ -664,6 +666,43 @@ static int vc4_hdmi_connector_detect_ctx(struct drm_connector *connector,
 	return status;
 }
 
+/*
+ * DEVIATION (#114): offer the mode the firmware runs as the preferred one, so
+ * that the console and X start in it and the output is taken over without a
+ * modeset. The firmware does not always pick the display's own preferred
+ * mode: the Pi 5 runs 1920x1080 on a display that prefers 1280x720, and
+ * switching to that turned the screen off for 0.7 s. Only while the display
+ * the firmware found stays plugged in.
+ */
+static void vc4_hdmi_prefer_boot_mode(struct vc4_hdmi *vc4_hdmi)
+{
+	struct drm_connector *connector = &vc4_hdmi->connector;
+	struct drm_encoder *encoder = &vc4_hdmi->encoder.base;
+	struct drm_crtc *crtc = vc4_hdmi->encoder.boot_crtc;
+	unsigned long long rate = vc4_hdmi->boot_tmds_rate;
+	struct drm_display_mode *mode, *boot_mode = NULL;
+
+	if (crtc == NULL || rate == 0)
+		return;
+
+	list_for_each_entry(mode, &connector->probed_modes, head) {
+		unsigned long long clock = (unsigned long long)mode->clock * 1000;
+		unsigned long long delta = clock > rate ? clock - rate : rate - clock;
+
+		if (delta <= rate / 2000 &&
+		    vc4_crtc_boot_mode_matches(crtc, encoder, mode)) {
+			boot_mode = mode;
+			break;
+		}
+	}
+	if (boot_mode == NULL)
+		return;
+
+	list_for_each_entry(mode, &connector->probed_modes, head)
+		mode->type &= ~DRM_MODE_TYPE_PREFERRED;
+	boot_mode->type |= DRM_MODE_TYPE_PREFERRED;
+}
+
 static int vc4_hdmi_connector_get_modes(struct drm_connector *connector)
 {
 	struct vc4_hdmi *vc4_hdmi = connector_to_vc4_hdmi(connector);
@@ -692,6 +731,7 @@ static int vc4_hdmi_connector_get_modes(struct drm_connector *connector)
 
 	ret = drm_edid_connector_add_modes(connector);
 	drm_edid_free(drm_edid);
+	vc4_hdmi_prefer_boot_mode(vc4_hdmi);
 
 	if (!vc4->hvs->vc5_hdmi_enable_hdmi_20) {
 		struct drm_device *drm = connector->dev;
@@ -1994,6 +2034,24 @@ out:
  * firmware is driving the output, so the HSM clock runs and the registers
  * can be read.
  */
+/*
+ * DEBUG (#114 test branch only): read a register for the dumps, or 0xdeadbeef
+ * where this SoC does not have it, without the warning HDMI_READ() prints.
+ */
+static u32 vc4_dbg_read(struct vc4_hdmi *vc4_hdmi, enum vc4_hdmi_field reg)
+{
+	const struct vc4_hdmi_register *field;
+	void __iomem *base;
+
+	if (reg >= vc4_hdmi->variant->num_registers)
+		return (0xdeadbeef);
+	field = &vc4_hdmi->variant->registers[reg];
+	base = __vc4_hdmi_get_field_base(vc4_hdmi, field->reg);
+	if (base == NULL)
+		return (0xdeadbeef);
+	return (readl(base + field->offset));
+}
+
 /* DEBUG (#114 test branch only) */
 static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when)
 {
@@ -2004,16 +2062,16 @@ static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when)
 
 	drm_info(vc4_hdmi->connector.dev, "DUMP HDMI %s T %lld RAMPKT %08x PKTSTAT %08x AVI %08x %08x %08x %08x %08x %08x\n",
 	    when, (long long)ktime_to_ns(ktime_get_real()),
-	    HDMI_READ(HDMI_RAM_PACKET_CONFIG), HDMI_READ(HDMI_RAM_PACKET_STATUS),
+	    vc4_dbg_read(vc4_hdmi, HDMI_RAM_PACKET_CONFIG), vc4_dbg_read(vc4_hdmi, HDMI_RAM_PACKET_STATUS),
 	    readl(pbase + avi), readl(pbase + avi + 4), readl(pbase + avi + 8),
 	    readl(pbase + avi + 12), readl(pbase + avi + 16),
 	    readl(pbase + avi + 20));
 	drm_info(vc4_hdmi->connector.dev, "DUMP HDMI %s: SCHED %08x VID_CTL %08x HOTPLUG %08x PHYRST %08x PHYPD %08x RM %08x CLKSTOP %08x DVP %08x FIFO %08x\n",
-	    when, HDMI_READ(HDMI_SCHEDULER_CONTROL), HDMI_READ(HDMI_VID_CTL),
-	    HDMI_READ(HDMI_HOTPLUG), HDMI_READ(HDMI_TX_PHY_RESET_CTL),
-	    HDMI_READ(HDMI_TX_PHY_POWERDOWN_CTL), HDMI_READ(HDMI_RM_OFFSET),
-	    HDMI_READ(HDMI_CLOCK_STOP), HDMI_READ(HDMI_DVP_CTL),
-	    HDMI_READ(HDMI_FIFO_CTL));
+	    when, vc4_dbg_read(vc4_hdmi, HDMI_SCHEDULER_CONTROL), vc4_dbg_read(vc4_hdmi, HDMI_VID_CTL),
+	    vc4_dbg_read(vc4_hdmi, HDMI_HOTPLUG), vc4_dbg_read(vc4_hdmi, HDMI_TX_PHY_RESET_CTL),
+	    vc4_dbg_read(vc4_hdmi, HDMI_TX_PHY_POWERDOWN_CTL), vc4_dbg_read(vc4_hdmi, HDMI_RM_OFFSET),
+	    vc4_dbg_read(vc4_hdmi, HDMI_CLOCK_STOP), vc4_dbg_read(vc4_hdmi, HDMI_DVP_CTL),
+	    vc4_dbg_read(vc4_hdmi, HDMI_FIFO_CTL));
 }
 
 static bool vc4_hdmi_encoder_boot_adopt(struct drm_encoder *encoder)
@@ -2036,6 +2094,7 @@ static bool vc4_hdmi_encoder_boot_adopt(struct drm_encoder *encoder)
 
 	vc4_hdmi_boot_dump(vc4_hdmi, "adopt");
 	vc4_hdmi->boot_running = true;
+	vc4_hdmi->boot_tmds_rate = rate;
 	vc4_bt_start(vc4_hdmi);
 	drm_info(drm, "[ENCODER:%d:%s] firmware output running: VID_CTL 0x%08x, TMDS %llu Hz, HSM clock %lu Hz (#114)\n",
 	    encoder->base.id, encoder->name, vid_ctl, rate,
@@ -4514,14 +4573,19 @@ static void vc4_bt_sample(struct vc4_bt_entry *e, const char *label)
 
 	e->label = label;
 	e->t = ktime_to_ns(ktime_get_real());
-	e->sched = HDMI_READ(HDMI_SCHEDULER_CONTROL);
-	e->vidctl = HDMI_READ(HDMI_VID_CTL);
-	e->fifo = HDMI_READ(HDMI_FIFO_CTL);
-	e->hotplug = HDMI_READ(HDMI_HOTPLUG);
-	e->phyrst = HDMI_READ(HDMI_TX_PHY_RESET_CTL);
-	e->phypd = HDMI_READ(HDMI_TX_PHY_POWERDOWN_CTL);
-	e->rm = HDMI_READ(HDMI_RM_OFFSET);
-	e->rampkt = HDMI_READ(HDMI_RAM_PACKET_CONFIG);
+	e->sched = vc4_dbg_read(vc4_hdmi, HDMI_SCHEDULER_CONTROL);
+	e->vidctl = vc4_dbg_read(vc4_hdmi, HDMI_VID_CTL);
+	e->fifo = vc4_dbg_read(vc4_hdmi, HDMI_FIFO_CTL);
+	e->hotplug = vc4_dbg_read(vc4_hdmi, HDMI_HOTPLUG);
+	e->phyrst = vc4_dbg_read(vc4_hdmi, HDMI_TX_PHY_RESET_CTL);
+	e->phypd = vc4_dbg_read(vc4_hdmi, HDMI_TX_PHY_POWERDOWN_CTL);
+	e->rm = vc4_dbg_read(vc4_hdmi, HDMI_RM_OFFSET);
+	e->rampkt = vc4_dbg_read(vc4_hdmi, HDMI_RAM_PACKET_CONFIG);
+	if (hvs->vc4->gen > VC4_GEN_5) {
+		/* The register layout differs; the HDMI side is what counts. */
+		e->dispstat = e->stat1 = e->lact1 = 0;
+		return;
+	}
 	e->dispstat = HVS_READ(SCALER_DISPSTAT);
 	e->stat1 = HVS_READ(SCALER_DISPSTATX(1));
 	e->lact1 = HVS_READ(SCALER_DISPLACTX(1));
