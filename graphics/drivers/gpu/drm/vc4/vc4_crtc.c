@@ -31,6 +31,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/ktime.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -667,6 +668,8 @@ void vc4_crtc_boot_dump(struct drm_crtc *crtc, const char *when)
 	struct vc4_crtc *vc4_crtc = to_vc4_crtc(crtc);
 	unsigned int i;
 
+	drm_info(crtc->dev, "DUMP %s T %lld\n", when,
+	    (long long)ktime_to_ns(ktime_get_real()));
 	drm_info(crtc->dev, "DUMP %s %s: PV CTL %08x VCTL %08x INTEN %08x INTSTAT %08x STAT %08x HA %08x HB %08x VA %08x VB %08x\n",
 	    when, crtc->name, CRTC_READ(PV_CONTROL), CRTC_READ(PV_V_CONTROL),
 	    CRTC_READ(PV_INTEN), CRTC_READ(PV_INTSTAT), CRTC_READ(PV_STAT),

@@ -47,6 +47,7 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/ktime.h>
 #include <linux/pm_runtime.h>
 #include <linux/rational.h>
 #include <linux/reset.h>
@@ -1877,6 +1878,7 @@ static void vc4_hdmi_encoder_post_crtc_enable(struct drm_encoder *encoder,
 	 */
 	if (vc4_hdmi->boot_running) {
 		vc4_hdmi->boot_running = false;
+		vc4_hdmi_boot_dump(vc4_hdmi, "post-enable-start");
 		if (display->is_hdmi &&
 		    (HDMI_READ(HDMI_SCHEDULER_CONTROL) &
 		     VC4_HDMI_SCHEDULER_CONTROL_HDMI_ACTIVE)) {
@@ -1890,6 +1892,7 @@ static void vc4_hdmi_encoder_post_crtc_enable(struct drm_encoder *encoder,
 			drm_atomic_helper_connector_hdmi_update_infoframes(connector,
 									   state);
 		}
+		vc4_hdmi_boot_dump(vc4_hdmi, "post-enable-end");
 		drm_dev_exit(idx);
 		goto out;
 	}
@@ -1975,6 +1978,17 @@ out:
 /* DEBUG (#114 test branch only) */
 static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when)
 {
+	const struct vc4_hdmi_register *rps =
+		&vc4_hdmi->variant->registers[HDMI_RAM_PACKET_START];
+	void __iomem *pbase = __vc4_hdmi_get_field_base(vc4_hdmi, rps->reg);
+	u32 avi = rps->offset + VC4_HDMI_PACKET_STRIDE * 2;
+
+	drm_info(vc4_hdmi->connector.dev, "DUMP HDMI %s T %lld RAMPKT %08x PKTSTAT %08x AVI %08x %08x %08x %08x %08x %08x\n",
+	    when, (long long)ktime_to_ns(ktime_get_real()),
+	    HDMI_READ(HDMI_RAM_PACKET_CONFIG), HDMI_READ(HDMI_RAM_PACKET_STATUS),
+	    readl(pbase + avi), readl(pbase + avi + 4), readl(pbase + avi + 8),
+	    readl(pbase + avi + 12), readl(pbase + avi + 16),
+	    readl(pbase + avi + 20));
 	drm_info(vc4_hdmi->connector.dev, "DUMP HDMI %s: SCHED %08x VID_CTL %08x HOTPLUG %08x PHYRST %08x PHYPD %08x RM %08x CLKSTOP %08x DVP %08x FIFO %08x\n",
 	    when, HDMI_READ(HDMI_SCHEDULER_CONTROL), HDMI_READ(HDMI_VID_CTL),
 	    HDMI_READ(HDMI_HOTPLUG), HDMI_READ(HDMI_TX_PHY_RESET_CTL),
@@ -2333,6 +2347,9 @@ static int vc4_hdmi_audio_startup(struct device *dev, void *data)
 	struct drm_device *drm = vc4_hdmi->connector.dev;
 	unsigned long flags;
 	int ret = 0;
+
+	drm_info(drm, "DUMP audio startup T %lld\n",
+	    (long long)ktime_to_ns(ktime_get_real()));
 	int idx;
 
 	mutex_lock(&vc4_hdmi->mutex);
