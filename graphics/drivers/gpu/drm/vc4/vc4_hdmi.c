@@ -602,6 +602,8 @@ vc4_hdmi_fw_has_edid(struct vc4_hdmi *vc4_hdmi)
 	return (memcmp(block, header, sizeof(header)) == 0);
 }
 
+static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when);
+
 static int vc4_hdmi_connector_detect_ctx(struct drm_connector *connector,
 					 struct drm_modeset_acquire_ctx *ctx,
 					 bool force)
@@ -649,6 +651,11 @@ static int vc4_hdmi_connector_detect_ctx(struct drm_connector *connector,
 			status = connector_status_connected;
 	}
 
+	if (status != connector->status) {
+		drm_info(connector->dev, "DUMP detect %s: %d -> %d\n",
+		    connector->name, connector->status, status);
+		vc4_hdmi_boot_dump(vc4_hdmi, "detect");
+	}
 	vc4_hdmi_handle_hotplug(vc4_hdmi, ctx, status);
 	pm_runtime_put(&vc4_hdmi->pdev->dev);
 
@@ -1962,6 +1969,17 @@ out:
  * firmware is driving the output, so the HSM clock runs and the registers
  * can be read.
  */
+/* DEBUG (#114 test branch only) */
+static void vc4_hdmi_boot_dump(struct vc4_hdmi *vc4_hdmi, const char *when)
+{
+	drm_info(vc4_hdmi->connector.dev, "DUMP HDMI %s: SCHED %08x VID_CTL %08x HOTPLUG %08x PHYRST %08x PHYPD %08x RM %08x CLKSTOP %08x DVP %08x FIFO %08x\n",
+	    when, HDMI_READ(HDMI_SCHEDULER_CONTROL), HDMI_READ(HDMI_VID_CTL),
+	    HDMI_READ(HDMI_HOTPLUG), HDMI_READ(HDMI_TX_PHY_RESET_CTL),
+	    HDMI_READ(HDMI_TX_PHY_POWERDOWN_CTL), HDMI_READ(HDMI_RM_OFFSET),
+	    HDMI_READ(HDMI_CLOCK_STOP), HDMI_READ(HDMI_DVP_CTL),
+	    HDMI_READ(HDMI_FIFO_CTL));
+}
+
 static bool vc4_hdmi_encoder_boot_adopt(struct drm_encoder *encoder)
 {
 	struct vc4_hdmi *vc4_hdmi = encoder_to_vc4_hdmi(encoder);
@@ -1980,6 +1998,7 @@ static bool vc4_hdmi_encoder_boot_adopt(struct drm_encoder *encoder)
 	if (rate == 0)
 		return false;
 
+	vc4_hdmi_boot_dump(vc4_hdmi, "adopt");
 	vc4_hdmi->boot_running = true;
 	drm_info(drm, "[ENCODER:%d:%s] firmware output running: VID_CTL 0x%08x, TMDS %llu Hz, HSM clock %lu Hz (#114)\n",
 	    encoder->base.id, encoder->name, vid_ctl, rate,
@@ -4185,6 +4204,8 @@ int vc4_hdmi_display_start(struct drm_encoder *encoder)
 		drm_err(drm, "Failed to resume HDMI: %d\n", ret);
 		return ret;
 	}
+	if (vc4_hdmi->boot_running)
+		vc4_hdmi_boot_dump(vc4_hdmi, "after-resume");
 
 	if ((of_device_is_compatible(dev_of_node(dev), "brcm,bcm2711-hdmi0") ||
 	     of_device_is_compatible(dev_of_node(dev), "brcm,bcm2711-hdmi1") ||
