@@ -225,6 +225,14 @@ struct vc4_hdmi {
 	bool boot_running;
 
 	/**
+	 * @boot_tmds_rate: The TMDS character rate the firmware ran this
+	 * output at when the driver took it over, 0 once a display was
+	 * unplugged. Picks the firmware's mode as the preferred one; see
+	 * vc4_hdmi_prefer_boot_mode() (#114).
+	 */
+	unsigned long long boot_tmds_rate;
+
+	/**
 	 * @pixel_clocks_on: The pixel and pixel BVB clocks are running. They
 	 * are turned on once and never off again; see
 	 * vc4_hdmi_encoder_post_crtc_powerdown() (#114).
