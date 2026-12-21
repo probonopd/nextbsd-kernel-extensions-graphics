@@ -1,0 +1,116 @@
+drm_fb_helper: keep the display server's last frame when the fbdev takes the screen back
+
+A display server that closes its scanout framebuffer with
+DRM_IOCTL_MODE_CLOSEFB (NextBSD's X server does at exit) leaves its last
+frame on screen. drm_fb_helper_lastclose() then restored the fbdev
+configuration, which showed the fbdev buffer: on a graphics boot that
+still held the boot picture (patch 0010), so a Raspberry Pi 5 showed the
+boot cube for the last seconds before it powered off.
+
+drm_fb_helper_lastclose() now first copies what each CRTC's primary plane
+shows into the fbdev buffer, for a single-plane buffer of the fbdev's own
+format and helpers without a shadow buffer, so the restore changes nothing
+visible.
+---
+ drivers/gpu/drm/drm_fb_helper.c | 80 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/drm_fb_helper.c b/drivers/gpu/drm/drm_fb_helper.c
+index fbc7108..d70cb94 100644
+--- a/drivers/gpu/drm/drm_fb_helper.c
++++ b/drivers/gpu/drm/drm_fb_helper.c
+@@ -37,6 +37,7 @@
+ #include <drm/drm_fb_helper.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
++#include <drm/drm_gem.h>
+ #include <drm/drm_modeset_helper_vtables.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_vblank.h>
+@@ -2004,8 +2005,85 @@ EXPORT_SYMBOL(drm_fb_helper_hotplug_event);
+  * This function is obsolete. Call drm_fb_helper_restore_fbdev_mode_unlocked()
+  * instead.
+  */
++/*
++ * NextBSD: copy what a CRTC shows into the fbdev buffer, so that taking the
++ * screen back after the display server closed shows the same picture. Only
++ * a single-plane buffer of the fbdev's own format can be copied; anything
++ * else keeps whatever the fbdev buffer held. Helpers with a shadow buffer
++ * (fb_dirty) are left out: their next flush would overwrite the copy.
++ */
++static void drm_fb_helper_copy_scanout(struct drm_fb_helper *helper,
++				       struct drm_mode_set *mode_set)
++{
++	struct drm_framebuffer *dst = helper->fb, *src;
++	struct drm_plane *plane = mode_set->crtc->primary;
++	struct iosys_map smap, dmap;
++	unsigned int sx = 0, sy = 0, w = 0, h = 0, cpp, row;
++	int ret;
++
++	drm_modeset_lock(&plane->mutex, NULL);
++	src = plane->state != NULL ? plane->state->fb : NULL;
++	if (src != NULL) {
++		drm_framebuffer_get(src);
++		sx = plane->state->src_x >> 16;
++		sy = plane->state->src_y >> 16;
++		w = plane->state->src_w >> 16;
++		h = plane->state->src_h >> 16;
++	}
++	drm_modeset_unlock(&plane->mutex);
++	if (src == NULL)
++		return;
++	if (src == dst || src->format->format != dst->format->format ||
++	    src->format->num_planes != 1 || src->obj[0] == NULL ||
++	    dst->obj[0] == NULL)
++		goto out;
++	cpp = src->format->cpp[0];
++	w = min(w, dst->width - min(dst->width, mode_set->x));
++	h = min(h, dst->height - min(dst->height, mode_set->y));
++	if (w == 0 || h == 0)
++		goto out;
++	ret = drm_gem_vmap_unlocked(src->obj[0], &smap);
++	if (ret != 0)
++		goto out;
++	ret = drm_gem_vmap_unlocked(dst->obj[0], &dmap);
++	if (ret != 0) {
++		drm_gem_vunmap_unlocked(src->obj[0], &smap);
++		goto out;
++	}
++	if (!smap.is_iomem && !dmap.is_iomem) {
++		for (row = 0; row < h; row++)
++			memcpy((u8 *)dmap.vaddr + dst->offsets[0] +
++			    (mode_set->y + row) * dst->pitches[0] +
++			    mode_set->x * cpp,
++			    (u8 *)smap.vaddr + src->offsets[0] +
++			    (sy + row) * src->pitches[0] + sx * cpp,
++			    (size_t)w * cpp);
++	}
++	drm_gem_vunmap_unlocked(dst->obj[0], &dmap);
++	drm_gem_vunmap_unlocked(src->obj[0], &smap);
++out:
++	drm_framebuffer_put(src);
++}
++
+ void drm_fb_helper_lastclose(struct drm_device *dev)
+ {
+-	drm_fb_helper_restore_fbdev_mode_unlocked(dev->fb_helper);
++	struct drm_fb_helper *helper = dev->fb_helper;
++	struct drm_mode_set *mode_set;
++
++	/*
++	 * NextBSD: a display server that closes its scanout framebuffer
++	 * (DRM_IOCTL_MODE_CLOSEFB) leaves its last frame on screen. Show that
++	 * frame in the fbdev buffer too, so the restore below changes nothing
++	 * visible; at a shutdown the boot picture the fbdev buffer still held
++	 * came back for the last seconds before the power went.
++	 */
++	if (helper != NULL && helper->fb != NULL &&
++	    helper->funcs->fb_dirty == NULL) {
++		mutex_lock(&helper->client.modeset_mutex);
++		drm_client_for_each_modeset(mode_set, &helper->client)
++			drm_fb_helper_copy_scanout(helper, mode_set);
++		mutex_unlock(&helper->client.modeset_mutex);
++	}
++	drm_fb_helper_restore_fbdev_mode_unlocked(helper);
+ }
+ EXPORT_SYMBOL(drm_fb_helper_lastclose);
