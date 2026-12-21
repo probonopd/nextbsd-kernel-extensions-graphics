@@ -64,7 +64,7 @@ env:
   # The release this build publishes, and takes the other repositories' builds
   # from: `continuous` on main, `beta-build` on the beta branch
   # (nextbsd/nextbsd#796). The file is the same on both branches.
-  BUILD_RELEASE: ${{ (github.base_ref || github.ref_name) == 'beta' && 'beta-build' || 'continuous' }}
+  BUILD_RELEASE: beta-build
   FREEBSD_BRANCH: releng/15.0
   # Modules that MUST build. A missing .ko for one of these fails the job.
   #
