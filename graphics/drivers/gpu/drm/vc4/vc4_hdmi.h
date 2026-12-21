@@ -225,6 +225,13 @@ struct vc4_hdmi {
 	bool boot_running;
 
 	/**
+	 * @pixel_clocks_on: The pixel and pixel BVB clocks are running. They
+	 * are turned on once and never off again; see
+	 * vc4_hdmi_encoder_post_crtc_powerdown() (#114).
+	 */
+	bool pixel_clocks_on;
+
+	/**
 	 * @scdc_enabled: Is the HDMI controller currently running with
 	 * the scrambler on? Protected by @mutex.
 	 */
