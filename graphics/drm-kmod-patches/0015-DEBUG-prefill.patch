@@ -1,0 +1,21 @@
+diff --git a/drivers/gpu/drm/linux_fb.c b/drivers/gpu/drm/linux_fb.c
+index 0ca859a..ec6a1f4 100644
+--- a/drivers/gpu/drm/linux_fb.c
++++ b/drivers/gpu/drm/linux_fb.c
+@@ -174,7 +174,15 @@ pe_prefill_fbdev(struct drm_fb_helper *fb_helper,
+ 	struct drm_clip_rect clip;
+ 
+ 	fb = &fb_info->fbio;
+-	pe_console_op_invoke(fb, kPERefreshBootGraphics);
++	{
++		struct fb_info *b = vt_main_vd_fb();
++		volatile uint32_t *px = (volatile uint32_t *)(fb->fb_vbase + 300 * fb->fb_stride + 40 * 4);
++		printf("NBDBG prefill boot pbase %#jx stride %u; new pbase %#jx vbase %#jx stride %u %ux%u; px before %#x\n",
++		    b ? (uintmax_t)b->fb_pbase : 0, b ? b->fb_stride : 0,
++		    (uintmax_t)fb->fb_pbase, (uintmax_t)fb->fb_vbase, fb->fb_stride, fb->fb_width, fb->fb_height, *px);
++		pe_console_op_invoke(fb, kPERefreshBootGraphics);
++		printf("NBDBG prefill px after %#x\n", *px);
++	}
+ 
+ 	if (fb_helper->funcs == NULL || fb_helper->funcs->fb_dirty == NULL)
+ 		return;
