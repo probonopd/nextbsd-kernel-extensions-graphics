@@ -1,8 +1,16 @@
 diff --git a/drivers/gpu/drm/linux_fb.c b/drivers/gpu/drm/linux_fb.c
-index 0ca859a..ec6a1f4 100644
+index 0ca859a..a294d3f 100644
 --- a/drivers/gpu/drm/linux_fb.c
 +++ b/drivers/gpu/drm/linux_fb.c
-@@ -174,7 +174,15 @@ pe_prefill_fbdev(struct drm_fb_helper *fb_helper,
+@@ -106,6 +106,7 @@ pe_console_graphics(void)
+ 	error = kernel_sysctlbyname(curthread,
+ 	    __DECONST(char *, "hw.iokit.console.state"), state, &len, NULL, 0,
+ 	    NULL, 0);
++	printf("NBDBG console.state error %d len %zu state %.*s\n", error, len, (int)(len < sizeof(state) ? len : sizeof(state)), state);
+ 	if (error != 0 || len == 0)
+ 		return (false);
+ 	state[sizeof(state) - 1] = '\0';
+@@ -174,7 +175,15 @@ pe_prefill_fbdev(struct drm_fb_helper *fb_helper,
  	struct drm_clip_rect clip;
  
  	fb = &fb_info->fbio;
