@@ -570,8 +570,9 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
 	/*
 	 * DEVIATION: clearing the registers blackens the screen until the
 	 * first commit. U-Boot cleared them itself before it set up the one
-	 * layer it uses, which is our primary plane, so only the blend modes
-	 * of the other pipes are missing.
+	 * layer it uses. Our first commit switches it to the layer of our
+	 * primary plane within one vertical blank. Only the blend modes of the
+	 * other pipes are missing.
 	 */
 	if (sun8i_mixer_is_running(mixer)) {
 		dev_info(dev, "keeping U-Boot's picture\n");
