@@ -35,6 +35,16 @@ and the clocks the driver implements itself.
 The device tree needs no overlay: the nodes are enabled in the upstream
 `sun50i-a64-pine64-plus` tree.
 
+## Start of the display
+
+The driver takes over the picture U-Boot left running. It reads the mode back
+from the transmitter and offers it as the preferred one; when the console then
+sets it, clocks, TCON, transmitter and PHY are left alone and only the mixer is
+pointed at the new buffer, so the monitor sees no interruption. That is not done
+if the monitor prefers another size that the driver can show, and the offer ends
+when the monitor is unplugged. The kernel log says `kept the running link` when
+it worked and `U-Boot's mode is not the one wanted` when it did not.
+
 ## Sound
 
 The transmitter's audio side belongs to this driver, as on Linux. It gives its
@@ -53,8 +63,8 @@ the owner's word for that: HDMI signaling and sound whatever the EDID says,
 assuming no more than 16 bit stereo PCM at 48 kHz. `dev.pcm.N.sink` then starts
 with "forced:". A monitor that only understands DVI may show a wrong picture or
 none; setting it back to 0 over the network returns to what the EDID says.
-With HDMI signaling, modes that match a TV timing including the sync polarity are
-sent as limited range RGB and marked so, as HDMI wants it. Others stay full range.
+A monitor whose EDID says HDMI gets TV modes as limited range RGB, marked so, as
+HDMI wants it. One that is only forced stays at full range in every mode.
 
 `aw_hdmi_snd.h` is also in nextbsd-kernel-extensions (`AwHDMIAudio/src/`).
 Change both copies together and raise `AW_HDMI_SND_VERSION`.
