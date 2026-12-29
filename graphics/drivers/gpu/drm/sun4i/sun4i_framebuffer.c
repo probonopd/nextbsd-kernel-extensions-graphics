@@ -6,6 +6,7 @@
  * Maxime Ripard <maxime.ripard@free-electrons.com>
  */
 
+#include <linux/ktime.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
@@ -22,6 +23,23 @@ static int sun4i_de_atomic_check(struct drm_device *dev,
 	ret = drm_atomic_helper_check_modeset(dev, state);
 	if (ret)
 		return ret;
+
+	{
+		struct drm_crtc_state *o, *n;
+		struct drm_crtc *crtc;
+		int i;
+
+		for_each_oldnew_crtc_in_state(state, crtc, o, n, i) {
+			if (drm_atomic_crtc_needs_modeset(n)) {
+				pr_info("sun4i BT %llu us check: mode %d active %d conn %d; "
+					DRM_MODE_FMT " -> " DRM_MODE_FMT "\n",
+					(unsigned long long)(ktime_get_ns() / 1000),
+					n->mode_changed, n->active_changed,
+					n->connectors_changed,
+					DRM_MODE_ARG(&o->mode), DRM_MODE_ARG(&n->mode));
+			}
+		}
+	}
 
 	ret = drm_atomic_normalize_zpos(dev, state);
 	if (ret)

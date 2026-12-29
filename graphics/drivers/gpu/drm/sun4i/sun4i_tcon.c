@@ -39,6 +39,11 @@
 #include "sun4i_tcon_dclk.h"
 #include "sun8i_tcon_top.h"
 #include "sunxi_engine.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 static struct drm_connector *sun4i_tcon_get_connector(const struct drm_encoder *encoder)
 {
@@ -221,6 +226,7 @@ void sun4i_tcon_set_status(struct sun4i_tcon *tcon,
 		sun4i_tcon_lvds_set_status(tcon, encoder, true);
 
 	sun4i_tcon_channel_set_status(tcon, channel, enabled);
+	BOOT_TRACE(enabled ? "tcon on" : "tcon off");
 }
 
 void sun4i_tcon_enable_vblank(struct sun4i_tcon *tcon, bool enable)
@@ -667,6 +673,7 @@ static void sun4i_tcon1_mode_set(struct sun4i_tcon *tcon,
 	}
 #endif
 
+	BOOT_TRACE("tcon mode set");
 	/* Configure the dot clock */
 	clk_set_rate(tcon->sclk1, mode->crtc_clock * 1000);
 
@@ -1247,6 +1254,7 @@ static int sun4i_tcon_bind(struct device *dev, struct device *master,
 	/* DEVIATION: sun4i_tcon_init_regmap() resets it if it is idle. */
 	ret = reset_control_deassert(tcon->lcd_rst);
 #else
+	BOOT_TRACE("tcon reset");
 	/* Make sure our TCON is reset */
 	ret = reset_control_reset(tcon->lcd_rst);
 #endif

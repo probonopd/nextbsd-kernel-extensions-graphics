@@ -39,6 +39,11 @@
 #include "dw-hdmi-audio.h"
 #include "dw-hdmi-cec.h"
 #include "dw-hdmi.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 #define DDC_CI_ADDR		0x37
 #define DDC_SEGMENT_ADDR	0x30
@@ -2405,6 +2410,7 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 #endif
 	int ret;
 
+	BOOT_TRACE("hdmi setup");
 	hdmi_disable_overflow_interrupts(hdmi);
 
 	hdmi->vic = drm_match_cea_mode(mode);
@@ -2520,6 +2526,7 @@ video_path_done:
 		return 0;
 	}
 #endif
+	BOOT_TRACE("hdmi tmds reset");
 	dw_hdmi_clear_overflow(hdmi);
 
 	return 0;
@@ -2589,6 +2596,7 @@ static void dw_hdmi_poweron(struct dw_hdmi *hdmi)
 
 static void dw_hdmi_poweroff(struct dw_hdmi *hdmi)
 {
+	BOOT_TRACE("hdmi off");
 	if (hdmi->phy.enabled) {
 		hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
 		hdmi->phy.enabled = false;
@@ -2701,7 +2709,9 @@ static const struct drm_edid *dw_hdmi_edid_read(struct dw_hdmi *hdmi,
 	if (!hdmi->ddc)
 		return NULL;
 
+	BOOT_TRACE("edid read");
 	drm_edid = drm_edid_read_ddc(connector, hdmi->ddc);
+	BOOT_TRACE(drm_edid ? "edid read, found" : "edid read, none");
 	if (!drm_edid) {
 		dev_dbg(hdmi->dev, "failed to get edid\n");
 		return NULL;
