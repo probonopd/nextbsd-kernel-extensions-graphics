@@ -39,6 +39,11 @@
 #include "dw-hdmi-audio.h"
 #include "dw-hdmi-cec.h"
 #include "dw-hdmi.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 #define DDC_CI_ADDR		0x37
 #define DDC_SEGMENT_ADDR	0x30
@@ -2279,6 +2284,7 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 {
 	int ret;
 
+	BOOT_TRACE("hdmi setup");
 	hdmi_disable_overflow_interrupts(hdmi);
 
 	hdmi->vic = drm_match_cea_mode(mode);
@@ -2360,6 +2366,7 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 	hdmi_video_sample(hdmi);
 	hdmi_tx_hdcp_config(hdmi);
 
+	BOOT_TRACE("hdmi tmds reset");
 	dw_hdmi_clear_overflow(hdmi);
 
 	return 0;
@@ -2429,6 +2436,7 @@ static void dw_hdmi_poweron(struct dw_hdmi *hdmi)
 
 static void dw_hdmi_poweroff(struct dw_hdmi *hdmi)
 {
+	BOOT_TRACE("hdmi off");
 	if (hdmi->phy.enabled) {
 		hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
 		hdmi->phy.enabled = false;

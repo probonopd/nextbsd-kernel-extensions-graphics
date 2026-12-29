@@ -30,6 +30,11 @@
 #include "sun4i_framebuffer.h"
 #include "sun4i_tcon.h"
 #include "sun8i_tcon_top.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 static int drm_sun4i_gem_dumb_create(struct drm_file *file_priv,
 				     struct drm_device *drm,
@@ -87,6 +92,7 @@ static int sun4i_drv_bind(struct device *dev)
 
 	drm_mode_config_init(drm);
 
+	BOOT_TRACE("bind");
 	ret = component_bind_all(drm->dev, drm);
 	if (ret) {
 		dev_err(drm->dev, "Couldn't bind all pipelines components\n");
@@ -98,6 +104,7 @@ static int sun4i_drv_bind(struct device *dev)
 	if (ret)
 		goto unbind_all;
 
+	BOOT_TRACE("aperture");
 	/* Remove early framebuffers (ie. simplefb) */
 	ret = drm_aperture_remove_framebuffers(&sun4i_drv_driver);
 	if (ret)
@@ -119,7 +126,9 @@ static int sun4i_drv_bind(struct device *dev)
 	 */
 	(void)drm_client_adopt_boot_console(drm);
 #endif
+	BOOT_TRACE("fbdev setup");
 	drm_fbdev_dma_setup(drm, 32);
+	BOOT_TRACE("fbdev set up");
 
 	dev_set_drvdata(dev, drm);
 

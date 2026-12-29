@@ -28,6 +28,11 @@
 #include "sun8i_ui_layer.h"
 #include "sun8i_vi_layer.h"
 #include "sunxi_engine.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 struct de2_fmt_info {
 	u32	drm_fmt;
@@ -319,6 +324,13 @@ static void sun8i_mixer_commit(struct sunxi_engine *engine,
 
 	regmap_write(engine->regs, SUN8I_MIXER_GLOBAL_DBUFF,
 		     SUN8I_MIXER_GLOBAL_DBUFF_ENABLE);
+	{
+		static int n;
+
+		if (n++ < 40) {
+			BOOT_TRACE("mixer commit");
+		}
+	}
 }
 
 static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
@@ -546,6 +558,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
 
 	base = sun8i_blender_base(mixer);
 
+	BOOT_TRACE("mixer clear");
 	/* Reset registers and disable unused sub-engines */
 	if (mixer->cfg->is_de3) {
 		for (i = 0; i < DE3_MIXER_UNIT_SIZE; i += 4)
@@ -599,6 +612,7 @@ static int sun8i_mixer_bind(struct device *dev, struct device *master,
 
 	regmap_update_bits(mixer->engine.regs, SUN8I_MIXER_BLEND_PIPE_CTL(base),
 			   SUN8I_MIXER_BLEND_PIPE_CTL_EN_MSK, 0);
+	BOOT_TRACE("mixer cleared");
 
 	return 0;
 

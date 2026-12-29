@@ -9,6 +9,11 @@
 #include <linux/platform_device.h>
 
 #include "sun8i_dw_hdmi.h"
+#include <linux/ktime.h>
+/* TEST ONLY: which step drops the signal. */
+#define BOOT_TRACE(what) \
+	pr_info("sun4i BT %llu us %s\n", \
+		(unsigned long long)(ktime_get_ns() / 1000), what)
 
 /*
  * Address can be actually any value. Here is set to same value as
@@ -244,6 +249,7 @@ static int sun8i_h3_hdmi_phy_config(struct dw_hdmi *hdmi, void *data,
 
 	sun8i_hdmi_phy_set_polarity(phy, mode);
 
+	BOOT_TRACE("phy config");
 	/* bandwidth / frequency independent settings */
 
 	pll_cfg1_init = SUN8I_HDMI_PHY_PLL_CFG1_LDO2_EN |
@@ -376,6 +382,7 @@ static int sun8i_h3_hdmi_phy_config(struct dw_hdmi *hdmi, void *data,
 	regmap_write(phy->regs, SUN8I_HDMI_PHY_ANA_CFG1_REG, ana_cfg1_end);
 	regmap_write(phy->regs, SUN8I_HDMI_PHY_ANA_CFG2_REG, ana_cfg2_init);
 	regmap_write(phy->regs, SUN8I_HDMI_PHY_ANA_CFG3_REG, ana_cfg3_init);
+	BOOT_TRACE("phy config done");
 
 	return 0;
 }
@@ -548,7 +555,9 @@ int sun8i_hdmi_phy_init(struct sun8i_hdmi_phy *phy)
 		clk_prepare_enable(phy->clk_phy);
 	}
 
+	BOOT_TRACE("phy init");
 	phy->variant->phy_init(phy);
+	BOOT_TRACE("phy init done");
 
 	return 0;
 

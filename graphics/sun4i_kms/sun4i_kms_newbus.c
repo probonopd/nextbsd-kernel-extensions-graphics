@@ -140,7 +140,9 @@ sun8i_hdmi_phy_newbus_attach(device_t dev)
 		device_printf(dev, "cannot get the video PLL: %d\n", error);
 		return (ENXIO);
 	}
+	printf("sun4i BT %ju us pll set\n", (uintmax_t)(sbttous(sbinuptime())));
 	error = clk_set_freq(pll, AW_PLL_VIDEO0_HZ, 0);
+	printf("sun4i BT %ju us pll set done\n", (uintmax_t)(sbttous(sbinuptime())));
 	clk_release(pll);
 	if (error != 0) {
 		device_printf(dev, "cannot set the video PLL to %d Hz: %d\n",
