@@ -45,6 +45,12 @@ if the monitor prefers another size that the driver can show, and the offer ends
 when the monitor is unplugged. The kernel log says `kept the running link` when
 it worked and `U-Boot's mode is not the one wanted` when it did not.
 
+There is one exception with the right mode: if U-Boot runs the link with DVI
+signaling and sound is wanted, the link goes off for a second and comes back
+with HDMI signaling, because a monitor may stay silent for as long as it keeps
+its lock. This happens under the still boot splash. A U-Boot that signals HDMI
+from the start avoids it.
+
 ## Sound
 
 The transmitter's audio side belongs to this driver, as on Linux. It gives its

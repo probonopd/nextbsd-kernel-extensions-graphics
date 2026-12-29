@@ -172,6 +172,7 @@ struct dw_hdmi {
 	struct drm_display_mode boot_mode;
 	bool boot_mode_offered;		/* boot_mode is one for this display */
 	bool boot_link;			/* the link still runs boot_mode */
+	bool boot_dvi;			/* and with DVI signaling */
 #endif
 
 	struct pinctrl *pinctrl;
@@ -2344,6 +2345,7 @@ static void dw_hdmi_read_boot_mode(struct dw_hdmi *hdmi)
 		 DRM_MODE_ARG(mode));
 	hdmi->boot_mode_offered = true;
 	hdmi->boot_link = true;
+	hdmi->boot_dvi = !(inv & HDMI_FC_INVIDCONF_DVI_MODEZ_HDMI_MODE);
 }
 
 static bool __dw_hdmi_boot_link_matches(struct dw_hdmi *hdmi,
@@ -2394,6 +2396,15 @@ static void dw_hdmi_keep_video_path(struct dw_hdmi *hdmi)
 		    HDMI_MC_FLOWCTRL_FEED_THROUGH_OFF_CSC_BYPASS,
 		    HDMI_MC_FLOWCTRL);
 }
+#endif
+
+#ifdef __FreeBSD__
+/*
+ * How long the link stays off between DVI and HDMI signaling, for the monitor
+ * to notice: one that keeps its lock may go on treating the signal as DVI and
+ * play nothing.
+ */
+#define DW_HDMI_SIGNALING_OFF_MS	1000
 #endif
 
 static int dw_hdmi_setup(struct dw_hdmi *hdmi,
@@ -2467,6 +2478,15 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 
 #ifdef __FreeBSD__
 	hdmi->boot_link = false;
+	if (keep && hdmi->boot_dvi && hdmi->sink_is_hdmi &&
+	    hdmi->sink_has_audio) {
+		/* Only the link goes off, so the same picture comes back. */
+		dev_info(hdmi->dev,
+			 "restarting the running DVI link as HDMI for sound\n");
+		hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
+		msleep(DW_HDMI_SIGNALING_OFF_MS);
+		keep = false;
+	}
 	if (keep) {
 		dev_info(hdmi->dev, "kept the running link\n");
 		hdmi->phy.enabled = true;
@@ -2630,12 +2650,8 @@ static void dw_hdmi_update_sink(struct dw_hdmi *hdmi)
  * DEVIATION: some monitors play sound although their EDID has no CEA block.
  * What the EDID says is kept, so that turning this off returns to it. The
  * link only learns about its signaling in dw_hdmi_setup(), so a live one goes
- * off and on again, as it does when the cable is replugged. It stays off long
- * enough for the monitor to notice: one that keeps its lock may go on treating
- * the signal as DVI and play nothing.
+ * off and on again, as it does when the cable is replugged.
  */
-#define DW_HDMI_FORCE_AUDIO_OFF_MS	1000
-
 void dw_hdmi_set_force_audio(struct dw_hdmi *hdmi, bool force)
 {
 	bool was_hdmi, had_audio;
@@ -2648,7 +2664,7 @@ void dw_hdmi_set_force_audio(struct dw_hdmi *hdmi, bool force)
 	if (hdmi->bridge_is_on && (hdmi->sink_is_hdmi != was_hdmi ||
 				   hdmi->sink_has_audio != had_audio)) {
 		dw_hdmi_poweroff(hdmi);
-		msleep(DW_HDMI_FORCE_AUDIO_OFF_MS);
+		msleep(DW_HDMI_SIGNALING_OFF_MS);
 		dw_hdmi_poweron(hdmi);
 		handle_plugged_change(hdmi, true);
 	}
