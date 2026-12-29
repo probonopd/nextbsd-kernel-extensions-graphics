@@ -65,7 +65,7 @@ struct sun8i_hdmi_snd {
  * the monitor got no sound packets. Why is not known, so this asks the
  * transmitter: it measures CTS from the I2S clock, so that is 0 without one.
  */
-static void
+static bool
 sun8i_hdmi_snd_lock(struct sun8i_hdmi_snd *snd)
 {
 	uint8_t cts, eld[MAX_ELD_BYTES];
@@ -74,7 +74,7 @@ sun8i_hdmi_snd_lock(struct sun8i_hdmi_snd *snd)
 
 	/* Without a monitor there may be no link clock to measure against. */
 	if (!dw_hdmi_get_audio_sink(snd->hdmi, eld, &forced)) {
-		return;
+		return (false);
 	}
 	for (resets = 0; resets <= 10; resets++) {
 		if (resets > 0) {
@@ -97,10 +97,11 @@ sun8i_hdmi_snd_lock(struct sun8i_hdmi_snd *snd)
 				    "HDMI sound input runs after %d resets\n",
 				    resets);
 			}
-			return;
+			return (true);
 		}
 	}
 	dev_err(snd->dev, "the HDMI sound input sees no I2S clock\n");
+	return (false);
 }
 
 static int
@@ -134,8 +135,10 @@ sun8i_hdmi_snd_start(void *arg, uint32_t rate)
 			dw_hdmi_i2s_ops.audio_shutdown(snd->dev, snd->audio);
 		}
 	}
-	if (error == 0) {
-		sun8i_hdmi_snd_lock(snd);
+	if (error == 0 && sun8i_hdmi_snd_lock(snd)) {
+		dw_hdmi_restart_for_audio(snd->hdmi);
+		/* Its reset of the link clock can cost the input its lock. */
+		(void)sun8i_hdmi_snd_lock(snd);
 	}
 	return (-error);
 }

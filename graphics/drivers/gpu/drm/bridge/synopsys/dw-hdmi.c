@@ -173,6 +173,7 @@ struct dw_hdmi {
 	bool boot_mode_offered;		/* boot_mode is one for this display */
 	bool boot_link;			/* the link still runs boot_mode */
 	bool boot_dvi;			/* and with DVI signaling */
+	bool restart_for_audio;		/* see dw_hdmi_restart_for_audio() */
 #endif
 
 	struct pinctrl *pinctrl;
@@ -2400,9 +2401,8 @@ static void dw_hdmi_keep_video_path(struct dw_hdmi *hdmi)
 
 #ifdef __FreeBSD__
 /*
- * How long the link stays off between DVI and HDMI signaling, for the monitor
- * to notice: one that keeps its lock may go on treating the signal as DVI and
- * play nothing.
+ * How long the link stays off for the monitor to notice: one that keeps its
+ * lock may go on treating the signal as DVI and play nothing.
  */
 #define DW_HDMI_SIGNALING_OFF_MS	1000
 #endif
@@ -2478,15 +2478,14 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 
 #ifdef __FreeBSD__
 	hdmi->boot_link = false;
-	if (keep && hdmi->boot_dvi && hdmi->sink_is_hdmi &&
-	    hdmi->sink_has_audio) {
-		/* Only the link goes off, so the same picture comes back. */
-		dev_info(hdmi->dev,
-			 "restarting the running DVI link as HDMI for sound\n");
-		hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
-		msleep(DW_HDMI_SIGNALING_OFF_MS);
-		keep = false;
-	}
+	/*
+	 * A monitor that announced sound copes with sound that starts late. One
+	 * that did not makes up its mind when the link comes up, and so does
+	 * any monitor about DVI signaling.
+	 */
+	hdmi->restart_for_audio = hdmi->sink_has_audio &&
+		((keep && hdmi->boot_dvi) ||
+		 (!hdmi->edid_has_audio && (keep || !hdmi->audio_enable)));
 	if (keep) {
 		dev_info(hdmi->dev, "kept the running link\n");
 		hdmi->phy.enabled = true;
@@ -2667,6 +2666,23 @@ void dw_hdmi_set_force_audio(struct dw_hdmi *hdmi, bool force)
 		msleep(DW_HDMI_SIGNALING_OFF_MS);
 		dw_hdmi_poweron(hdmi);
 		handle_plugged_change(hdmi, true);
+	}
+	mutex_unlock(&hdmi->mutex);
+}
+
+/*
+ * DEVIATION: for the sound side to call once sound runs. On a link that came
+ * up without sound some monitors play none until they lose the signal once.
+ * Only the transmitter stops; the picture behind it stays as it is.
+ */
+void dw_hdmi_restart_for_audio(struct dw_hdmi *hdmi)
+{
+	mutex_lock(&hdmi->mutex);
+	if (hdmi->restart_for_audio && hdmi->bridge_is_on) {
+		dev_info(hdmi->dev, "restarting the link with sound\n");
+		dw_hdmi_poweroff(hdmi);
+		msleep(DW_HDMI_SIGNALING_OFF_MS);
+		dw_hdmi_poweron(hdmi);
 	}
 	mutex_unlock(&hdmi->mutex);
 }
